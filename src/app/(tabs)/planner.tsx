@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
 import { Button, Card, Chips, confirm, Field, fmt, parseNum, SectionTitle } from '../../components/ui';
-import { FlyerResult, readFlyer, RecipeSuggestion, suggestRecipes, takePhoto } from '../../lib/ai';
+import { CheapestResult, findCheapest, FlyerResult, readFlyer, RecipeSuggestion, suggestRecipes, takePhoto } from '../../lib/ai';
 import { dailyTargets, mealForNow, round1, sumMacros, toDateKey } from '../../lib/nutrition';
 import { exportPlanPdf, exportShoppingPdf } from '../../lib/pdf';
 import { useStore } from '../../lib/store';
@@ -586,7 +586,44 @@ function OffersSection() {
 /* ───────────────────────── Einkaufsliste ───────────────────────── */
 
 function ShoppingSection() {
-  const { shopping, budgets, addShopping, updateShopping, toggleShopping, removeShopping, clearCheckedShopping } = useStore();
+  const { shopping, budgets, offers, preferredStores, setPreferredStores, addShopping, updateShopping, toggleShopping, removeShopping, clearCheckedShopping } = useStore();
+  const [cheapLoading, setCheapLoading] = useState(false);
+  const [cheapError, setCheapError] = useState<string | null>(null);
+  const [cheap, setCheap] = useState<{ result: CheapestResult; ids: string[] } | null>(null);
+  const toggleStore = (s: string) => setPreferredStores(preferredStores.includes(s) ? preferredStores.filter((x) => x !== s) : [...preferredStores, s]);
+
+  const compare = async () => {
+    setCheapLoading(true);
+    setCheapError(null);
+    setCheap(null);
+    const list = shopping.filter((i) => !i.checked);
+    try {
+      const result = await findCheapest({
+        items: list.map((i) => ({ name: i.name, amount: i.amount, price: i.price ?? null })),
+        offers: offers.map((o) => ({ product: o.product, price: o.price, store: o.store, valid: o.valid })),
+        stores: preferredStores,
+      });
+      setCheap({ result, ids: list.map((i) => i.id) });
+    } catch (err) {
+      setCheapError((err as Error).message);
+    } finally {
+      setCheapLoading(false);
+    }
+  };
+
+  const applyCheapest = () => {
+    if (!cheap) return;
+    for (const it of cheap.result.items) {
+      const id = cheap.ids[it.index];
+      if (!id) continue;
+      updateShopping(id, {
+        store: it.store,
+        price: it.price_eur > 0 ? Math.round(it.price_eur * 100) / 100 : null,
+        estimated: it.source !== 'angebot',
+      });
+    }
+    setCheap(null);
+  };
   const [name, setName] = useState('');
   const [priceText, setPriceText] = useState('');
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
@@ -736,6 +773,77 @@ function ShoppingSection() {
         )}
       </Card>
 
+      {open.length > 0 && (
+        <Card>
+          <SectionTitle>💡 Wo kaufe ich am günstigsten?</SectionTitle>
+          <Text style={styles.muted}>
+            Wähle die Märkte, in denen du einkaufst (keine Auswahl = alle). Echte Preise kommen aus deinen erfassten Angeboten, der Rest wird von der KI geschätzt.
+          </Text>
+          <View style={[styles.chips, { marginTop: 10 }]}>
+            {STORES.map((s) => {
+              const on = preferredStores.includes(s.name);
+              return (
+                <Pressable key={s.name} onPress={() => toggleStore(s.name)} style={[styles.chip, on && styles.chipOn]}>
+                  <Text style={[styles.chipText, on && { color: '#fff' }]}>{s.name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Button title={`${open.length} Artikel vergleichen`} onPress={compare} disabled={cheapLoading} style={{ marginTop: 12 }} />
+          {cheapLoading && (
+            <View style={{ alignItems: 'center', marginTop: 12 }}>
+              <ActivityIndicator color={colors.primary} />
+              <Text style={[styles.muted, { marginTop: 6 }]}>Preise werden verglichen …</Text>
+            </View>
+          )}
+          {cheapError && <Text style={{ color: colors.danger, marginTop: 12 }}>⚠️ {cheapError}</Text>}
+          {cheap && (
+            <View style={{ marginTop: 14 }}>
+              {cheap.result.options.map((o, i) => (
+                <View key={i} style={[styles.optionRow, i === 0 && styles.optionBest]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.text, { fontWeight: '700' }]}>
+                      {i === 0 ? '🏆 ' : ''}
+                      {o.label}
+                    </Text>
+                    <Text style={styles.muted}>{o.note}</Text>
+                  </View>
+                  <Text style={styles.sumValue}>ca. {euro(o.total_eur)}</Text>
+                </View>
+              ))}
+              <Text style={[styles.label, { marginTop: 12 }]}>Empfehlung pro Artikel</Text>
+              {cheap.result.items.map((it) => {
+                const item = shopping.find((s) => s.id === cheap.ids[it.index]);
+                if (!item) return null;
+                return (
+                  <View key={it.index} style={styles.offerRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.text}>{item.name}</Text>
+                      <Text style={styles.muted}>
+                        {it.source === 'angebot' ? '🏷️ Angebot · ' : '≈ geschätzt · '}
+                        {it.note}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.strong}>{it.store}</Text>
+                      <Text style={it.source === 'angebot' ? styles.price : styles.muted}>
+                        {it.source === 'angebot' ? '' : 'ca. '}
+                        {euro(it.price_eur)}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
+              {!!cheap.result.tip && <Text style={[styles.muted, { marginTop: 10 }]}>💡 {cheap.result.tip}</Text>}
+              <Button title="Empfehlung übernehmen (Markt + Preis)" onPress={applyCheapest} style={{ marginTop: 12 }} />
+              <Text style={[styles.muted, { marginTop: 8, fontSize: 11 }]}>
+                Geschätzte Preise sind Richtwerte – tatsächliche Preise können je nach Filiale und Woche abweichen.
+              </Text>
+            </View>
+          )}
+        </Card>
+      )}
+
       {done.length > 0 && (
         <Card>
           <View style={styles.headRow}>
@@ -823,5 +931,7 @@ const styles = StyleSheet.create({
   shopPrice: { fontSize: 15, fontWeight: '700', color: colors.text },
   sumBox: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 },
   sumRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  optionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 12, backgroundColor: colors.bg, marginBottom: 8 },
+  optionBest: { borderWidth: 2, borderColor: colors.primary },
   sumValue: { fontSize: 18, fontWeight: '800', color: colors.primary },
 });

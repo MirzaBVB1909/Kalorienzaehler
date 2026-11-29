@@ -45,6 +45,8 @@ export type State = {
   budgets: Budgets;
   household: Household;
   plan: SavedPlan | null;
+  /** Märkte, in denen der Nutzer einkauft (für den Preisvergleich). */
+  preferredStores: string[];
 };
 
 type Store = State & {
@@ -77,6 +79,7 @@ type Store = State & {
   setHousehold: (h: Partial<Household>) => void;
   setPlan: (plan: SavedPlan | null) => void;
   removePlanRecipe: (index: number) => void;
+  setPreferredStores: (stores: string[]) => void;
   /** Ersetzt alle Daten (Wiederherstellen aus einer Sicherung). */
   replaceAll: (s: State) => void;
   resetAll: () => void;
@@ -98,6 +101,7 @@ const INITIAL: State = {
   budgets: { perServing: null, weekly: null },
   household: { adults: 1, kids: 0 },
   plan: null,
+  preferredStores: [],
 };
 
 /** Ergänzt fehlende Felder (ältere Speicherstände, Sicherungsdateien). */
@@ -117,6 +121,7 @@ export function normalizeState(parsed: Partial<State>): State {
     budgets: { perServing: null, weekly: null, ...(parsed.budgets ?? {}) },
     household: { adults: 1, kids: 0, ...(parsed.household ?? {}) },
     plan: parsed.plan && Array.isArray(parsed.plan.recipes) ? parsed.plan : null,
+    preferredStores: Array.isArray(parsed.preferredStores) ? parsed.preferredStores : [],
     profile: { ...DEFAULT_PROFILE, ...parsed.profile },
   };
 }
@@ -245,6 +250,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const setBudgets = useCallback((b: Partial<Budgets>) => setState((s) => ({ ...s, budgets: { ...s.budgets, ...b } })), []);
   const setHousehold = useCallback((h: Partial<Household>) => setState((s) => ({ ...s, household: { ...s.household, ...h } })), []);
   const setPlan = useCallback((plan: SavedPlan | null) => setState((s) => ({ ...s, plan })), []);
+  const setPreferredStores = useCallback((stores: string[]) => setState((s) => ({ ...s, preferredStores: stores })), []);
   const removePlanRecipe = useCallback((index: number) => {
     setState((s) => {
       if (!s.plan) return s;
@@ -286,6 +292,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setHousehold,
       setPlan,
       removePlanRecipe,
+      setPreferredStores,
       replaceAll,
       resetAll,
     }),
@@ -317,6 +324,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setHousehold,
       setPlan,
       removePlanRecipe,
+      setPreferredStores,
       replaceAll,
       resetAll,
     ],

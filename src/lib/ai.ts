@@ -144,6 +144,21 @@ export function suggestRecipes(input: {
   return post<RecipeResult>('/api/recipes', input);
 }
 
+export type CheapestResult = {
+  items: { index: number; store: string; price_eur: number; source: 'angebot' | 'schaetzung'; note: string }[];
+  options: { label: string; stores: string[]; total_eur: number; note: string }[];
+  tip: string;
+};
+
+/** Vergleich: in welchem Markt ist welcher Artikel am günstigsten? */
+export function findCheapest(input: {
+  items: { name: string; amount: string; price: number | null }[];
+  offers: { product: string; price: string; store: string; valid: string }[];
+  stores: string[];
+}): Promise<CheapestResult> {
+  return post<CheapestResult>('/api/cheapest', input);
+}
+
 export type FlyerResult = {
   recognized: boolean;
   store: string;
