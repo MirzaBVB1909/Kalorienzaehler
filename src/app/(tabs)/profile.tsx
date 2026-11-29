@@ -52,6 +52,7 @@ export default function ProfileScreen() {
     dietRules: store.dietRules,
     budgets: store.budgets,
     household: store.household,
+    plan: store.plan,
   });
 
   const runExport = async (kind: 'backup' | 'csv') => {

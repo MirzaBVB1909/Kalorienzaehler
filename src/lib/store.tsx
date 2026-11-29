@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
+import type { RecipeResult } from './ai';
 import type { Food, Unit } from './foods';
 import { DEFAULT_PROFILE, Macros, Meal, Profile, toDateKey } from './nutrition';
 
@@ -22,6 +23,8 @@ export type ShoppingItem = { id: string; name: string; amount: string; store: st
 export type Budgets = { perServing: number | null; weekly: number | null };
 /** Personen im Haushalt – für Rezeptmengen und Einkaufsliste. */
 export type Household = { adults: number; kids: number };
+/** Zuletzt vorgeschlagene Rezepte bzw. Wochenplan – bleiben, bis der Nutzer sie entfernt. */
+export type SavedPlan = RecipeResult & { mode: 'recipes' | 'weekplan'; createdAt: number };
 export type Offer = { id: string; product: string; price: string; store: string; valid: string; category: string; addedAt: number };
 
 export type State = {
@@ -41,6 +44,7 @@ export type State = {
   dietRules: string[];
   budgets: Budgets;
   household: Household;
+  plan: SavedPlan | null;
 };
 
 type Store = State & {
@@ -71,6 +75,8 @@ type Store = State & {
   setDietRules: (rules: string[]) => void;
   setBudgets: (b: Partial<Budgets>) => void;
   setHousehold: (h: Partial<Household>) => void;
+  setPlan: (plan: SavedPlan | null) => void;
+  removePlanRecipe: (index: number) => void;
   /** Ersetzt alle Daten (Wiederherstellen aus einer Sicherung). */
   replaceAll: (s: State) => void;
   resetAll: () => void;
@@ -91,6 +97,7 @@ const INITIAL: State = {
   dietRules: [],
   budgets: { perServing: null, weekly: null },
   household: { adults: 1, kids: 0 },
+  plan: null,
 };
 
 /** Ergänzt fehlende Felder (ältere Speicherstände, Sicherungsdateien). */
@@ -109,6 +116,7 @@ export function normalizeState(parsed: Partial<State>): State {
     dietRules: Array.isArray(parsed.dietRules) ? parsed.dietRules : [],
     budgets: { perServing: null, weekly: null, ...(parsed.budgets ?? {}) },
     household: { adults: 1, kids: 0, ...(parsed.household ?? {}) },
+    plan: parsed.plan && Array.isArray(parsed.plan.recipes) ? parsed.plan : null,
     profile: { ...DEFAULT_PROFILE, ...parsed.profile },
   };
 }
@@ -236,6 +244,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const setDietRules = useCallback((rules: string[]) => setState((s) => ({ ...s, dietRules: rules })), []);
   const setBudgets = useCallback((b: Partial<Budgets>) => setState((s) => ({ ...s, budgets: { ...s.budgets, ...b } })), []);
   const setHousehold = useCallback((h: Partial<Household>) => setState((s) => ({ ...s, household: { ...s.household, ...h } })), []);
+  const setPlan = useCallback((plan: SavedPlan | null) => setState((s) => ({ ...s, plan })), []);
+  const removePlanRecipe = useCallback((index: number) => {
+    setState((s) => {
+      if (!s.plan) return s;
+      const recipes = s.plan.recipes.filter((_, i) => i !== index);
+      return { ...s, plan: recipes.length ? { ...s.plan, recipes } : null };
+    });
+  }, []);
 
   const replaceAll = useCallback((next: State) => setState(normalizeState(next)), []);
   const resetAll = useCallback(() => setState(INITIAL), []);
@@ -268,6 +284,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setDietRules,
       setBudgets,
       setHousehold,
+      setPlan,
+      removePlanRecipe,
       replaceAll,
       resetAll,
     }),
@@ -297,6 +315,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setDietRules,
       setBudgets,
       setHousehold,
+      setPlan,
+      removePlanRecipe,
       replaceAll,
       resetAll,
     ],

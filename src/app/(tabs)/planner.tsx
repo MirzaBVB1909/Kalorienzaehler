@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
 import { Button, Card, Chips, confirm, Field, fmt, parseNum, SectionTitle } from '../../components/ui';
-import { FlyerResult, readFlyer, RecipeResult, RecipeSuggestion, suggestRecipes, takePhoto } from '../../lib/ai';
+import { FlyerResult, readFlyer, RecipeSuggestion, suggestRecipes, takePhoto } from '../../lib/ai';
 import { dailyTargets, mealForNow, round1, sumMacros, toDateKey } from '../../lib/nutrition';
+import { exportPlanPdf, exportShoppingPdf } from '../../lib/pdf';
 import { useStore } from '../../lib/store';
 import { colors } from '../../lib/theme';
 
@@ -72,7 +73,7 @@ export default function PlannerScreen() {
 /* ───────────────────────── Rezepte ───────────────────────── */
 
 function RecipesSection({ onGoShopping }: { onGoShopping: () => void }) {
-  const { entries, profile, offers, recipePrefs, setRecipePrefs, dietRules, setDietRules, budgets, setBudgets, household, setHousehold, addEntry, addShopping, addCustomFood } = useStore();
+  const { entries, profile, offers, recipePrefs, setRecipePrefs, dietRules, setDietRules, budgets, setBudgets, household, setHousehold, addEntry, addShopping, addCustomFood, plan, setPlan, removePlanRecipe } = useStore();
   const [perServingText, setPerServingText] = useState(budgetText(budgets.perServing));
   const [weeklyText, setWeeklyText] = useState(budgetText(budgets.weekly));
   const [pantry, setPantry] = useState('');
@@ -80,7 +81,8 @@ function RecipesSection({ onGoShopping }: { onGoShopping: () => void }) {
   const [days, setDays] = useState<'3' | '5' | '7'>('5');
   const [loading, setLoading] = useState<null | 'recipes' | 'weekplan'>(null);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<(RecipeResult & { mode: 'recipes' | 'weekplan' }) | null>(null);
+  // Vorschläge werden gespeichert und bleiben, bis der Nutzer sie entfernt.
+  const result = plan;
   const [notice, setNotice] = useState<string | null>(null);
 
   const today = toDateKey(new Date());
@@ -116,7 +118,7 @@ function RecipesSection({ onGoShopping }: { onGoShopping: () => void }) {
         adults: household.adults,
         kids: household.kids,
       });
-      setResult({ ...res, mode });
+      setPlan({ ...res, mode, createdAt: Date.now() });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -277,6 +279,34 @@ function RecipesSection({ onGoShopping }: { onGoShopping: () => void }) {
               <Text style={styles.text}>💡 {result.tip}</Text>
             </Card>
           )}
+          <View style={styles.planHead}>
+            <Text style={styles.label}>
+              {result.mode === 'weekplan' ? `Dein Wochenplan (${result.recipes.length} Gerichte)` : `Deine Vorschläge (${result.recipes.length})`} ·{' '}
+              {new Date(result.createdAt).toLocaleDateString('de-AT')}
+            </Text>
+            <Pressable onPress={() => confirm('Alle Vorschläge entfernen?', 'Die gespeicherten Rezepte werden entfernt.', () => setPlan(null))}>
+              <Text style={styles.link}>Alle entfernen</Text>
+            </Pressable>
+          </View>
+          <Button
+            title="📄 Als PDF teilen (Rezepte + Einkaufsliste)"
+            variant="secondary"
+            onPress={async () => {
+              try {
+                await exportPlanPdf({
+                  mode: result.mode,
+                  recipes: result.recipes,
+                  shopping: result.shopping_list,
+                  household,
+                  diet: dietRules,
+                  budget: result.mode === 'weekplan' ? budgets.weekly : null,
+                });
+              } catch (err) {
+                setError((err as Error).message);
+              }
+            }}
+            style={{ marginBottom: 16 }}
+          />
           {result.mode === 'weekplan' && result.total_cost_eur > 0 && (
             <Card>
               <Text style={styles.text}>
@@ -303,6 +333,7 @@ function RecipesSection({ onGoShopping }: { onGoShopping: () => void }) {
               onLog={() => logPortion(r)}
               onSave={() => saveRecipe(r)}
               onShopping={() => toShopping(r.ingredients, `Zutaten für „${r.name}“`)}
+              onRemove={() => removePlanRecipe(i)}
             />
           ))}
         </>
@@ -311,7 +342,19 @@ function RecipesSection({ onGoShopping }: { onGoShopping: () => void }) {
   );
 }
 
-function RecipeCard({ recipe: r, onLog, onSave, onShopping }: { recipe: RecipeSuggestion; onLog: () => void; onSave: () => void; onShopping: () => void }) {
+function RecipeCard({
+  recipe: r,
+  onLog,
+  onSave,
+  onShopping,
+  onRemove,
+}: {
+  recipe: RecipeSuggestion;
+  onLog: () => void;
+  onSave: () => void;
+  onShopping: () => void;
+  onRemove: () => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <Card style={{ paddingTop: 0, overflow: 'hidden' }}>
@@ -327,6 +370,9 @@ function RecipeCard({ recipe: r, onLog, onSave, onShopping }: { recipe: RecipeSu
           <Text style={styles.emoji}>{r.emoji || '🍽️'}</Text>
         </View>
       )}
+      <Pressable onPress={onRemove} accessibilityLabel={`${r.name} entfernen`} hitSlop={8} style={styles.removeBtn}>
+        <Text style={styles.removeText}>✕</Text>
+      </Pressable>
       <Pressable onPress={() => setOpen(!open)} style={{ paddingTop: 14 }}>
         {!!r.day && <Text style={styles.day}>{r.day}</Text>}
         <Text style={styles.recipeTitle}>{r.name}</Text>
@@ -644,9 +690,14 @@ function ShoppingSection() {
         <View style={styles.headRow}>
           <SectionTitle>Einkaufsliste ({open.length})</SectionTitle>
           {open.length > 0 && (
-            <Pressable onPress={shareList}>
-              <Text style={styles.link}>Teilen</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 16 }}>
+              <Pressable onPress={() => exportShoppingPdf(open, budgets.weekly).catch(() => undefined)} accessibilityLabel="Einkaufsliste als PDF">
+                <Text style={styles.link}>📄 PDF</Text>
+              </Pressable>
+              <Pressable onPress={shareList}>
+                <Text style={styles.link}>Teilen</Text>
+              </Pressable>
+            </View>
           )}
         </View>
         {open.length === 0 && (
@@ -727,6 +778,20 @@ const styles = StyleSheet.create({
   box: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   boxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   boxTick: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  planHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  removeBtn: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    zIndex: 2,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  removeText: { color: '#fff', fontWeight: '800', fontSize: 14 },
   photoWrap: { marginHorizontal: -16, height: 170, backgroundColor: colors.bg },
   photo: { width: '100%', height: '100%' },
   credit: { position: 'absolute', right: 8, bottom: 8, backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },

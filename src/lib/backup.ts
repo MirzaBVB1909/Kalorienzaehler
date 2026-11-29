@@ -13,14 +13,15 @@ function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Teilt eine Datei (iPhone: „Teilen“-Menü → z. B. „In Dateien sichern“) oder lädt sie herunter. */
-async function shareOrDownload(filename: string, content: string, mime: string): Promise<ShareResult> {
+/** Teilt eine Datei (iPhone: „Teilen“-Menü → z. B. „In Dateien sichern“, WhatsApp, Mail) oder lädt sie herunter. */
+export async function shareOrDownload(filename: string, content: string | Blob, mime: string): Promise<ShareResult> {
   if (Platform.OS !== 'web') {
+    if (typeof content !== 'string') throw new Error('Dateien teilen ist in der Web-App möglich.');
     // In Expo Go: Inhalt als Text teilen (z. B. per Mail an sich selbst).
     const res = await Share.share({ title: filename, message: content });
     return res.action === Share.dismissedAction ? 'cancelled' : 'shared';
   }
-  const blob = new Blob([content], { type: mime });
+  const blob = typeof content === 'string' ? new Blob([content], { type: mime }) : content;
   const file = new File([blob], filename, { type: mime });
   if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
     try {
