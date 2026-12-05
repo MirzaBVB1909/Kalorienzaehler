@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 
+import { pickFile } from './filePicker';
 import type { Unit } from './foods';
 
 /** Ein von der KI erkannter Bestandteil (Werte gelten für `grams`). */
@@ -45,52 +46,81 @@ export function takePhoto(options: { camera?: boolean } = { camera: true }): Pro
   if (Platform.OS !== 'web') {
     return Promise.reject(new Error('Die Foto-Erkennung ist in der Web-App verfügbar.'));
   }
+  // Ohne capture bietet das iPhone Kamera, Fotomediathek (z. B. Screenshots) und Dateien an.
+  return pickFile({ accept: 'image/*', capture: options.camera }).then((file) => (file ? shrinkImage(file) : null));
+}
+
+/** Verkleinert ein Foto auf max. 1280 px Kantenlänge und wandelt es in JPEG um. */
+function shrinkImage(file: File): Promise<Photo> {
   return new Promise((resolve, reject) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    // Ohne capture bietet das iPhone Kamera, Fotomediathek (z. B. Screenshots) und Dateien an.
-    if (options.camera) input.setAttribute('capture', 'environment');
-    input.onchange = () => {
-      const file = input.files?.[0];
-      if (!file) return resolve(null);
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
         const max = 1280;
-        const scale = Math.min(1, max / Math.max(img.width, img.height));
+        const scale = Math.min(1, max / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        canvas.width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+        canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
         const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Bild konnte nicht verarbeitet werden.'));
+        if (!ctx) throw new Error('Bild konnte nicht verarbeitet werden.');
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        URL.revokeObjectURL(url);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        resolve({ base64: dataUrl.split(',')[1], mediaType: 'image/jpeg', previewUri: dataUrl });
-      };
-      img.onerror = () => reject(new Error('Das Bild konnte nicht gelesen werden.'));
-      img.src = url;
+        const base64 = dataUrl.split(',')[1];
+        if (!base64) throw new Error('Bild konnte nicht verarbeitet werden.');
+        resolve({ base64, mediaType: 'image/jpeg', previewUri: dataUrl });
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Bild konnte nicht verarbeitet werden.'));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     };
-    input.click();
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Das Bild konnte nicht gelesen werden. Bitte nochmal versuchen.'));
+    };
+    img.src = url;
   });
 }
 
-/** POST an eine eigene Server-Funktion; wirft Fehler mit deutscher Meldung. */
-async function post<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+const TIMEOUT_MS = 60_000;
+/** Fehler, bei denen ein zweiter Versuch oft klappt (Netz, Überlastung, kurzer Serverfehler). */
+const RETRYABLE = new Set(['network', 'timeout', 'rate_limited', 'api_error', 'no_result', 'server_error']);
+
+async function postOnce<T>(path: string, body: string, headers: Record<string, string>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  } catch {
-    throw new Error('Keine Internetverbindung. Bitte nochmal versuchen.');
+    res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body, signal: controller.signal });
+  } catch (err) {
+    const timedOut = (err as Error)?.name === 'AbortError';
+    const e = new Error(timedOut ? 'Die Auswertung hat zu lange gedauert. Bitte nochmal versuchen.' : 'Keine Internetverbindung. Bitte nochmal versuchen.');
+    (e as Error & { code?: string }).code = timedOut ? 'timeout' : 'network';
+    throw e;
+  } finally {
+    clearTimeout(timer);
   }
   const data = (await res.json().catch(() => null)) as (T & { error?: string; message?: string }) | null;
   if (!res.ok || !data || data.error) {
     const err = new Error(data?.message ?? `Fehler ${res.status}`);
-    (err as Error & { code?: string }).code = data?.error;
+    (err as Error & { code?: string }).code = data?.error ?? (res.status >= 500 || res.status === 429 ? 'server_error' : 'http_error');
     throw err;
   }
   return data;
+}
+
+/** POST an eine eigene Server-Funktion; wiederholt kurze Störungen einmal automatisch. */
+async function post<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+  const json = JSON.stringify(body);
+  try {
+    return await postOnce<T>(path, json, headers);
+  } catch (err) {
+    const code = (err as Error & { code?: string }).code ?? '';
+    if (!RETRYABLE.has(code)) throw err;
+    await new Promise((r) => setTimeout(r, 1500));
+    return postOnce<T>(path, json, headers);
+  }
 }
 
 /** Schickt das Foto an die eigene Server-Funktion (/api/analyze), die Claude fragt. */

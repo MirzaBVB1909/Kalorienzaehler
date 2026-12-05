@@ -149,6 +149,7 @@ export default function PhotoPanel({
       {error && (
         <Card>
           <Text style={[styles.text, { color: colors.danger, marginBottom: 12 }]}>⚠️ {error}</Text>
+          {photo && !loading && <Button title="Nochmal auswerten (gleiches Foto)" onPress={() => run(photo)} style={{ marginBottom: 10 }} />}
           <Button title="Neues Foto" variant="secondary" onPress={pick} />
         </Card>
       )}

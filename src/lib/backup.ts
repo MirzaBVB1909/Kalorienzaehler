@@ -1,5 +1,6 @@
 import { Platform, Share } from 'react-native';
 
+import { pickFile } from './filePicker';
 import { MEALS } from './nutrition';
 import { normalizeState, State } from './store';
 
@@ -80,23 +81,16 @@ export function pickBackup(): Promise<State | null> {
   if (Platform.OS !== 'web') {
     return Promise.reject(new Error('Wiederherstellen ist in der Web-App möglich.'));
   }
-  return new Promise((resolve, reject) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.json,application/json';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return resolve(null);
-      try {
-        const parsed = JSON.parse(await file.text()) as Partial<BackupFile>;
-        if (parsed.app !== APP_ID || !parsed.data || !Array.isArray(parsed.data.entries)) {
-          throw new Error('Das ist keine Sicherungsdatei des Kalorienzählers.');
-        }
-        resolve(normalizeState(parsed.data));
-      } catch (err) {
-        reject(err instanceof SyntaxError ? new Error('Die Datei konnte nicht gelesen werden.') : err);
+  return pickFile({ accept: '.json,application/json' }).then(async (file) => {
+    if (!file) return null;
+    try {
+      const parsed = JSON.parse(await file.text()) as Partial<BackupFile>;
+      if (parsed.app !== APP_ID || !parsed.data || !Array.isArray(parsed.data.entries)) {
+        throw new Error('Das ist keine Sicherungsdatei des Kalorienzählers.');
       }
-    };
-    input.click();
+      return normalizeState(parsed.data);
+    } catch (err) {
+      throw err instanceof SyntaxError ? new Error('Die Datei konnte nicht gelesen werden.') : err;
+    }
   });
 }
